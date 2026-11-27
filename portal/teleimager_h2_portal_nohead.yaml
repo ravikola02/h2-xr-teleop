@@ -1,0 +1,53 @@
+# H2 portal camera config WITHOUT head camera (PC1 stream down): wrist cams only (JR0002 = LEFT, JR0001 = RIGHT)
+# teleop must use --display-mode=pass-through with this config
+camera:
+  head_camera:
+    type: gstreamer
+    image_shape:
+    - 448
+    - 544
+    fps: 30
+    binocular: false
+    enable_zmq: false
+    zmq_port: 55555
+    enable_webrtc: false
+    webrtc_port: 60001
+    webrtc_codec: h264
+    gst_pipeline: udpsrc port=5004 ! application/x-rtp,media=video,clock-rate=90000,encoding-name=H264,payload=96 ! rtph264depay ! avdec_h264 ! videoconvert ! video/x-raw,format=I420 ! jpegenc quality=85
+      ! appsink name=sink sync=false max-buffers=1 drop=true
+  left_wrist_camera:
+    enable_zmq: true
+    zmq_port: 55556
+    enable_webrtc: false
+    webrtc_port: 60002
+    webrtc_codec: h264
+    type: v4l2
+    image_shape:
+    - 480
+    - 640
+    binocular: false
+    fps: 30
+    serial_number: JR0002
+    physical_path: null
+    bcd_device: null
+    vid_pid: null
+    video_id: null
+    gst_pipeline: null
+  right_wrist_camera:
+    enable_zmq: true
+    zmq_port: 55557
+    enable_webrtc: false
+    webrtc_port: 60003
+    webrtc_codec: h264
+    type: v4l2
+    image_shape:
+    - 480
+    - 640
+    binocular: false
+    fps: 30
+    serial_number: JR0001
+    physical_path: null
+    bcd_device: null
+    vid_pid: null
+    video_id: null
+    gst_pipeline: null

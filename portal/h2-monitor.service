@@ -1,0 +1,17 @@
+[Unit]
+Description=H2 teleop data monitor (http :8090)
+After=network-online.target
+
+[Service]
+User=unitree
+Group=unitree
+WorkingDirectory=/home/unitree/remote_teleop/portal
+Environment=HOME=/home/unitree
+ExecStart=/home/unitree/remote_teleop/env/bin/python -u /home/unitree/remote_teleop/portal/data_monitor.py
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:/home/unitree/remote_teleop/portal/logs/monitor.log
+StandardError=append:/home/unitree/remote_teleop/portal/logs/monitor.log
+
+[Install]
+WantedBy=multi-user.target

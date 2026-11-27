@@ -1,0 +1,55 @@
+# H2 portal camera config: copy of ~/.config/teleimager/teleimager_h2_unicast.yaml (original untouched)
+# head camera: BINOCULAR side-by-side [left eye UDP 5004 | right eye UDP 5006], 1088x448 @10 fps, combined by compositor
+#   (left stream drops ~1.1 s every ~4.5 s on PC1; compositor repeats the last left frame so the server never stalls)
+# wrist cams ON, pinned by USB serial (JR0002 = LEFT wrist, JR0001 = RIGHT wrist)
+camera:
+  head_camera:
+    type: gstreamer
+    image_shape:
+    - 448
+    - 1088
+    fps: 10
+    binocular: true
+    enable_zmq: true
+    zmq_port: 55555
+    enable_webrtc: false
+    webrtc_port: 60001
+    webrtc_codec: h264
+    gst_pipeline: compositor name=mix latency=300000000 ignore-inactive-pads=true sink_1::xpos=544 ! video/x-raw,width=1088,height=448 ! videoconvert ! video/x-raw,format=I420 ! jpegenc quality=85 ! appsink name=sink sync=false max-buffers=1 drop=true udpsrc port=5004 ! application/x-rtp,media=video,clock-rate=90000,encoding-name=H264,payload=96 ! rtph264depay ! h264parse ! avdec_h264 ! videoconvert
+      ! videoscale ! video/x-raw,format=I420,width=544,height=448 ! mix.sink_0 udpsrc port=5006 ! application/x-rtp,media=video,clock-rate=90000,encoding-name=H264,payload=96 ! rtph264depay ! h264parse ! avdec_h264 ! videoconvert ! videoscale ! video/x-raw,format=I420,width=544,height=448 ! mix.sink_1
+  left_wrist_camera:
+    enable_zmq: true
+    zmq_port: 55556
+    enable_webrtc: false
+    webrtc_port: 60002
+    webrtc_codec: h264
+    type: v4l2
+    image_shape:
+    - 480
+    - 640
+    binocular: false
+    fps: 30
+    serial_number: JR0002
+    physical_path: null
+    bcd_device: null
+    vid_pid: null
+    video_id: null
+    gst_pipeline: null
+  right_wrist_camera:
+    enable_zmq: true
+    zmq_port: 55557
+    enable_webrtc: false
+    webrtc_port: 60003
+    webrtc_codec: h264
+    type: v4l2
+    image_shape:
+    - 480
+    - 640
+    binocular: false
+    fps: 30
+    serial_number: JR0001
+    physical_path: null
+    bcd_device: null
+    vid_pid: null
+    video_id: null
+    gst_pipeline: null

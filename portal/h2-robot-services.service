@@ -1,0 +1,16 @@
+[Unit]
+Description=H2 teleop: start head-camera stream, cameras and grippers at boot (never the teleop itself)
+After=h2-portal.service
+Requires=h2-portal.service
+
+[Service]
+Type=oneshot
+User=unitree
+Environment=HOME=/home/unitree
+ExecStart=/home/unitree/remote_teleop/portal/robot_services_boot.sh
+TimeoutStartSec=900
+StandardOutput=append:/home/unitree/remote_teleop/portal/logs/boot.log
+StandardError=append:/home/unitree/remote_teleop/portal/logs/boot.log
+
+[Install]
+WantedBy=multi-user.target

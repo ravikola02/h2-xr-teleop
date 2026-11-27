@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>H2 pass-through control</title>
+<style>
+  body { margin:0; background:#111317; color:#eceef1; font:22px/1.4 -apple-system,"Segoe UI",Roboto,sans-serif; }
+  #landing { min-height:100vh; display:grid; place-items:center; text-align:center; padding:20px; }
+  h1 { font-size:30px; margin:0 0 10px; font-weight:600; }
+  p { color:#9aa1ac; margin:6px 0; font-size:18px; }
+  button { font:inherit; font-size:28px; font-weight:600; min-height:110px; padding:0 60px; border-radius:18px; border:0; background:#5b8def; color:#fff; cursor:pointer; margin-top:22px; }
+  button:disabled { opacity:.4; }
+  a { color:#9aa1ac; font-size:18px; display:inline-block; margin-top:22px; }
+  #st { margin-top:14px; font-size:18px; color:#9aa1ac; }
+</style>
+</head>
+<body>
+<div id="landing"><div>
+  <h1>H2 pass-through control</h1>
+  <p>Controls float in your room view. Point with a controller and pull the trigger to click.</p>
+  <p>Grip = move that arm · index trigger = gripper · right A = record start/stop · right B = arms to home · left Y = hide/show panel</p>
+  <button id="enter" disabled>Checking headset…</button>
+  <div id="st"></div>
+  <a href="/">open the 2D portal instead</a>
+</div></div>
+<script type="module">
+import * as THREE from "/static/three.module.min.js";
+
+// ------------------------------------------------------------------ state / server
+let S = null, msg = "", hover = { left: null, right: null }, armed = { launch: 0 }, opts = { ee: "dex1", rec: false, view: true, rot: true };
+let panelVisible = true, placed = false, buttons = [];
+const api = async (path, body) => {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (r.status === 403) { location.href = "/login"; throw new Error("login"); }
+  return r.json();
+};
+async function act(path, body) { try { const r = await api(path, body ?? {}); msg = r.msg || r.status || ""; } catch (e) { msg = "error: " + e.message; } poll(); }
+async function poll() {
+  try { S = await api("/api/status"); } catch (e) { S = null; }
+  if (S && S.grippers && S.services.dex1.state === "running" && !(S.grippers.left && S.grippers.right) && !opts.eeTouched) opts.ee = "none";
+  if (S && S.teleop_params && !opts.loaded) { opts.loaded = true; opts.rot = S.teleop_params.rotation !== false; }
+  draw();
+  const st = document.getElementById("st");
+  if (st && S) st.textContent = `cameras ${S.services.camera.state} · grippers ${S.services.dex1.state} · teleop ${S.services.teleop.state}`;
+}
+// (polling starts at the end of setup)
+
+// ------------------------------------------------------------------ websocket to robot
+let ws = null;
+function connectWS() {
+  ws = new WebSocket(`wss://${location.host}/ws/xr`);
+  ws.onclose = () => setTimeout(connectWS, 1000);
+}
+connectWS();
+
+// ------------------------------------------------------------------ three.js scene
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(window.devicePixelRatio); renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setClearColor(0x000000, 0); renderer.xr.enabled = true; renderer.xr.setReferenceSpaceType("local-floor");
+renderer.domElement.style.display = "none"; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 50);
+scene.add(new THREE.AmbientLight(0xffffff, 1.0));
+
+// control panel (canvas texture)
+const W = 1280, H = 960;
+const pc = document.createElement("canvas"); pc.width = W; pc.height = H; const g = pc.getContext("2d");
+const ptex = new THREE.CanvasTexture(pc); ptex.colorSpace = THREE.SRGBColorSpace;
+const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.54), new THREE.MeshBasicMaterial({ map: ptex, transparent: true }));
+const rig = new THREE.Group(); rig.add(panel); scene.add(rig);
+// robot view (side-by-side head cameras)
+const vc = document.createElement("canvas"); vc.width = 1088; vc.height = 448; const vg = vc.getContext("2d");
+vg.fillStyle = "#000"; vg.fillRect(0, 0, 1088, 448);
+const vtex = new THREE.CanvasTexture(vc); vtex.colorSpace = THREE.SRGBColorSpace;
+const view = new THREE.Mesh(new THREE.PlaneGeometry(0.80, 0.33), new THREE.MeshBasicMaterial({ map: vtex }));
+view.position.set(0, 0.47, 0); rig.add(view);
+
+// controllers: rays + grip poses
+const rays = [0, 1].map(i => {
+  const c = renderer.xr.getController(i);
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]),
+                              new THREE.LineBasicMaterial({ color: 0x8fb4ff }));
+  line.scale.z = 0.6; c.add(line); c.userData.line = line;
+  c.addEventListener("connected", e => { c.userData.src = e.data; });
+  c.addEventListener("disconnected", () => { c.userData.src = null; });
+  c.addEventListener("selectstart", () => click(c));
+  scene.add(c); return c;
+});
+const raycaster = new THREE.Raycaster();
+function rayHit(c) {
+  if (!panelVisible || !c.userData.src) return null;
+  const m = c.matrixWorld, o = new THREE.Vector3().setFromMatrixPosition(m), d = new THREE.Vector3(0, 0, -1).transformDirection(m);
+  raycaster.set(o, d); const h = raycaster.intersectObject(panel)[0];
+  return h ? { uv: h.uv, dist: h.distance } : null;
+}
+
+// ------------------------------------------------------------------ panel drawing + buttons
+const C = { bg: "#15181dee", card: "#22262e", line: "#343a44", ink: "#eceef1", soft: "#9aa1ac", ok: "#3fb27f", warn: "#e0a63a", bad: "#e5534b", acc: "#5b8def" };
+function rr(x, y, w, h, r, fill, stroke) { g.beginPath(); g.roundRect(x, y, w, h, r); if (fill) { g.fillStyle = fill; g.fill(); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = 3; g.stroke(); } }
+function txt(t, x, y, size, color, align = "left", weight = "600") { g.font = `${weight} ${size}px -apple-system, Segoe UI, Roboto, sans-serif`; g.fillStyle = color; g.textAlign = align; g.textBaseline = "middle"; g.fillText(t, x, y); }
+function btn(id, x, y, w, h, label, { color = C.card, on = false, enabled = true, size = 34 } = {}) {
+  const hv = hover.left === id || hover.right === id;
+  rr(x, y, w, h, 18, on ? C.acc : color, hv && enabled ? "#ffffff" : C.line);
+  txt(label, x + w / 2, y + h / 2, size, enabled ? "#ffffff" : "#6c727c", "center");
+  if (!enabled) { rr(x, y, w, h, 18, "#0006"); }
+  buttons.push({ id, x, y, w, h, enabled });
+}
+function pill(label, x, y, state) {
+  const col = { ok: C.ok, warn: C.warn, bad: C.bad, off: "#4a4f58", rec: C.bad }[state];
+  g.font = "600 24px -apple-system, Segoe UI, sans-serif"; const w = g.measureText(label).width + 56;
+  rr(x, y, w, 46, 23, state === "rec" ? C.bad : "#0f1114", C.line);
+  g.beginPath(); g.arc(x + 22, y + 23, 8, 0, 7); g.fillStyle = state === "rec" ? "#fff" : col; g.fill();
+  txt(label, x + 38, y + 24, 24, state === "off" ? C.soft : C.ink); return x + w + 10;
+}
+function draw() {
+  buttons = []; g.clearRect(0, 0, W, H); rr(0, 0, W, H, 34, C.bg, C.line);
+  const sv = S && S.services, tel = sv && sv.teleop.state === "running", cam = sv && sv.camera.state === "running", dex = sv && sv.dex1.state === "running";
+  const t = S && S.teleop_state, xr = S && S.xr, following = !!(t && t.START), rec = !!(t && t.RECORD_RUNNING), gr = S && S.grippers;
+  const busy = xr && xr.busy;
+  txt("H2 control", 40, 48, 40, C.ink); txt(S ? "robot " + S.time : "robot unreachable", W - 40, 48, 26, C.soft, "right", "500");
+  let x = 40, y = 92;
+  x = pill("Head cam", x, y, S && S.pc1_camera_api === "up" ? "ok" : "bad");
+  x = pill(cam ? "Cameras" : "Cameras off", x, y, cam ? "ok" : "off");
+  x = pill("Grip L", x, y, !dex ? "off" : gr && gr.left ? "ok" : "bad");
+  x = pill("Grip R", x, y, !dex ? "off" : gr && gr.right ? "ok" : "bad");
+  x = pill(tel ? (t ? "Teleop ready" : "Teleop starting") : "Teleop off", x, y, tel ? (t ? "ok" : "warn") : "off");
+  x = 40; y = 146;
+  x = pill(busy ? "Homing…" : following ? "Tracking" : "Not tracking", x, y, busy ? "warn" : following ? "ok" : "off");
+  if (rec) x = pill("REC", x, y, "rec");
+  // row 1
+  btn("startall", 40, 210, 380, 116, "Start services", { enabled: !(cam && dex) });
+  const armedLaunch = Date.now() - armed.launch < 4000;
+  btn("launch", 450, 210, 380, 116, armedLaunch ? "Confirm launch?" : "Launch teleop", { color: armedLaunch ? C.warn : C.acc, enabled: !!cam && !tel });
+  btn("stop", 860, 210, 380, 116, "STOP", { color: C.bad, enabled: !!tel, size: 40 });
+  // row 2
+  btn("homestart", 40, 350, 560, 116, busy ? "Homing…" : following ? "Tracking ✓" : "▶ Home & Start", { color: C.ok, enabled: !!t && !following && !busy });
+  btn("record", 630, 350, 330, 116, rec ? "■ Stop rec" : "● Record", { color: "#5a2a2e", enabled: following });
+  btn("recenter", 990, 350, 250, 116, "Recenter", { size: 30 });
+  // row 3: options for launch
+  txt("Grippers", 40, 520, 26, C.soft, "left", "500");
+  btn("ee_dex1", 40, 540, 190, 90, "Dex1", { on: opts.ee === "dex1", size: 30 });
+  btn("ee_none", 240, 540, 220, 90, "Arms only", { on: opts.ee === "none", size: 30 });
+  txt("Recording: right A (or Record)", 500, 585, 24, C.soft, "left", "500");
+  txt("Hand twist", 850, 520, 26, C.soft, "left", "500");
+  btn("rot_on", 850, 540, 190, 90, "Follows", { on: opts.rot, size: 28 });
+  btn("rot_off", 1050, 540, 190, 90, "Position", { on: !opts.rot, size: 28 });
+  // row 4: steppers
+  const p = (S && S.teleop_params) || {};
+  [["scale", "Scale", p.scale ?? 1, 1], ["ema_alpha", "Smoothing α", p.ema_alpha ?? 0.8, 2], ["max_joint_vel", "Speed rad/s", p.max_joint_vel ?? 2, 2]].forEach(([k, label, v, dec], i) => {
+    const bx = 40 + i * 410; txt(label, bx, 680, 26, C.soft, "left", "500");
+    btn(k + "-", bx, 700, 100, 86, "−", { size: 44 }); rr(bx + 108, 700, 160, 86, 14, "#0f1114", C.line); txt(Number(v).toFixed(dec), bx + 188, 744, 36, C.ink, "center");
+    btn(k + "+", bx + 276, 700, 100, 86, "+", { size: 44 });
+  });
+  // row 5
+  btn("view_tgl", 40, 810, 300, 80, opts.view ? "Robot view: on" : "Robot view: off", { size: 28 });
+  btn("hide", 360, 810, 260, 80, "Hide (left Y)", { size: 28 });
+  btn("exit", 640, 810, 220, 80, "Exit", { size: 28 });
+  const lv = S && S.teleop_live;
+  const arms = lv && lv.arms ? ["left", "right"].map(k => `${k}: ${lv.arms[k]?.state ?? "–"}`).join("   ") : (following ? "hold GRIP to move an arm" : "");
+  txt(msg.slice(0, 70), 880, 838, 22, C.soft, "left", "500"); txt(arms.slice(0, 64), 880, 872, 22, C.ink, "left", "500");
+  ptex.needsUpdate = true; view.visible = opts.view && panelVisible;
+}
+function click(c) {
+  const h = rayHit(c); if (!h) return;
+  const px = h.uv.x * W, py = (1 - h.uv.y) * H;
+  const b = buttons.find(b => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h);
+  if (!b || !b.enabled) return;
+  const id = b.id;
+  if (id === "startall") { msg = "starting services (~20 s)…"; act("/api/startall"); }
+  else if (id === "launch") {
+    if (Date.now() - armed.launch < 4000) { armed.launch = 0; opts.launchedRec = opts.rec; msg = "launching…";
+      act("/api/teleop/launch", { mode: "motion", ee: opts.ee, input: "controller", view: "pass-through", record: true, task_name: "", confirm_clear: true }); }
+    else { armed.launch = Date.now(); msg = "arms will be taken over (held still) - press again to confirm"; }
+  }
+  else if (id === "stop") { msg = "stopping: arms go home slowly…"; act("/api/teleop/kill"); }
+  else if (id === "homestart") { msg = "homing, then tracking starts…"; act("/api/teleop/homestart"); }
+  else if (id === "record") act("/api/teleop/record");
+  else if (id === "recenter") placed = false;
+  else if (id === "ee_dex1" || id === "ee_none") { opts.ee = id === "ee_dex1" ? "dex1" : "none"; opts.eeTouched = true; }
+  else if (id === "rot_on" || id === "rot_off") { opts.rot = id === "rot_on"; api("/api/teleop/params", { rotation: opts.rot }).then(poll); }
+  else if (id === "view_tgl") opts.view = !opts.view;
+  else if (id === "hide") panelVisible = false;
+  else if (id === "exit") renderer.xr.getSession()?.end();
+  else {
+    const m = id.match(/^(scale|ema_alpha|max_joint_vel)([+-])$/);
+    if (m) { const p = (S && S.teleop_params) || {}; const step = { scale: 0.1, ema_alpha: 0.05, max_joint_vel: 0.25 }[m[1]];
+      const lim = { scale: [0.1, 3], ema_alpha: [0.05, 1], max_joint_vel: [0.25, 6] }[m[1]];
+      const v = Math.min(lim[1], Math.max(lim[0], Math.round(((p[m[1]] ?? 1) + (m[2] === "+" ? step : -step)) / step) * step));
+      api("/api/teleop/params", { [m[1]]: v }).then(poll); }
+  }
+  draw();
+}
+
+// robot view refresh (~8 Hz while visible)
+let viewBusy = false;
+setInterval(async () => {
+  if (!opts.view || !panelVisible || viewBusy || !renderer.xr.isPresenting) return; viewBusy = true;
+  try { const r = await fetch("/api/cam/head.jpg", { cache: "no-store" }); if (r.ok) { const bm = await createImageBitmap(await r.blob()); vg.drawImage(bm, 0, 0, 1088, 448); vtex.needsUpdate = true; } } catch (e) {}
+  viewBusy = false;
+}, 120);
+
+// ------------------------------------------------------------------ per-frame: place panel, hover, stream poses
+const r5 = (a) => Array.from(a, v => Math.round(v * 1e5) / 1e5);
+let lastSend = 0, yPrev = false;
+function gp(src, panelHit) {
+  const gpd = src && src.gamepad; if (!gpd) return {};
+  const b = (i) => gpd.buttons[i] || { pressed: false, value: 0 };
+  return { trigger: panelHit ? false : b(0).pressed, triggerValue: panelHit ? 0 : b(0).value, squeeze: b(1).pressed, squeezeValue: b(1).value,
+           thumbstick: b(3).pressed, thumbstickValue: [gpd.axes[2] || 0, gpd.axes[3] || 0], aButton: b(4).pressed, bButton: b(5).pressed };
+}
+renderer.setAnimationLoop((time, frame) => {
+  if (!frame) { renderer.render(scene, camera); return; }
+  const ref = renderer.xr.getReferenceSpace(), vp = frame.getViewerPose(ref);
+  if (vp && !placed) {     // panel 0.75 m in front (heading only), a bit below eye height
+    const m = new THREE.Matrix4().fromArray(vp.transform.matrix), pos = new THREE.Vector3().setFromMatrixPosition(m);
+    const fwd = new THREE.Vector3(0, 0, -1).transformDirection(m); fwd.y = 0; fwd.normalize();
+    rig.position.copy(pos).addScaledVector(fwd, 0.75); rig.position.y = pos.y - 0.28;
+    rig.lookAt(pos.x, rig.position.y, pos.z); placed = true; panelVisible = true;
+  }
+  rig.visible = panelVisible;
+  const out = { type: "pose", head: vp ? r5(vp.transform.matrix) : null, left: null, right: null, leftState: {}, right_hit: false };
+  let changed = false;
+  for (const c of rays) {
+    const src = c.userData.src; if (!src || !src.handedness || src.handedness === "none") continue;
+    const side = src.handedness, h = rayHit(c), id = h ? (() => { const px = h.uv.x * W, py = (1 - h.uv.y) * H;
+      const b = buttons.find(b => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h); return b ? b.id : null; })() : null;
+    if (hover[side] !== id) { hover[side] = id; changed = true; }
+    c.userData.line.scale.z = h ? h.dist : 0.25; c.userData.line.material.color.set(h ? 0xffffff : 0x8fb4ff);
+    const gs = src.gripSpace ? frame.getPose(src.gripSpace, ref) : null;
+    if (gs) out[side] = r5(gs.transform.matrix);
+    out[side + "State"] = gp(src, !!h);
+    if (side === "left") { const y = !!(src.gamepad && src.gamepad.buttons[5] && src.gamepad.buttons[5].pressed); if (y && !yPrev) panelVisible = !panelVisible; yPrev = y; }
+  }
+  if (changed) draw();
+  if (ws && ws.readyState === 1 && time - lastSend > 16) { lastSend = time; delete out.right_hit; ws.send(JSON.stringify(out)); }
+  renderer.render(scene, camera);
+});
+
+setInterval(poll, 1000); poll();
+
+// ------------------------------------------------------------------ enter pass-through
+const enter = document.getElementById("enter");
+(async () => {
+  if (!navigator.xr) { enter.textContent = "WebXR not available in this browser"; return; }
+  const ar = await navigator.xr.isSessionSupported("immersive-ar").catch(() => false);
+  const vr = await navigator.xr.isSessionSupported("immersive-vr").catch(() => false);
+  if (!ar && !vr) { enter.textContent = "No immersive mode supported"; return; }
+  enter.disabled = false; enter.textContent = ar ? "Enter pass-through" : "Enter VR (pass-through not supported)";
+  enter.onclick = async () => {
+    const session = await navigator.xr.requestSession(ar ? "immersive-ar" : "immersive-vr", { requiredFeatures: ["local-floor"], optionalFeatures: ["hand-tracking"] });
+    placed = false; renderer.domElement.style.display = "block"; await renderer.xr.setSession(session);
+    session.addEventListener("end", () => { renderer.domElement.style.display = "none"; });
+  };
+})();
+</script>
+</body>
+</html>
