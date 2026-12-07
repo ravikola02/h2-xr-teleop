@@ -26,9 +26,21 @@ def waypoints(q_now):
     return [w1, w2, q_home.copy()]
 
 
+NEAR_HOME = 0.15                          # rad: closer than this (worst joint) -> straight to home, no sideways swing
+AT_HOME = 0.08                            # rad: closer than this -> nothing to do (arms settle ~0.056 rad short under gravity)
+
+
 def plan(q_now, speed):
-    """List of (q_from, q_to, duration) cosine segments; tiny segments are skipped."""
-    segs, prev = [], np.asarray(q_now, dtype=float).copy()
+    """List of (q_from, q_to, duration) cosine segments; tiny segments are skipped.
+    Already home -> [] (no motion). Near home -> one direct segment (no open-sideways maneuver)."""
+    q_now = np.asarray(q_now, dtype=float)
+    q_home = load()[0]
+    dist = float(np.max(np.abs(q_home - q_now)))
+    if dist <= AT_HOME:
+        return []
+    if dist <= NEAR_HOME:
+        return [(q_now.copy(), q_home.copy(), max(0.8, (math.pi / 2) * dist / speed))]
+    segs, prev = [], q_now.copy()
     for w in waypoints(q_now):
         dist = float(np.max(np.abs(w - prev)))
         if dist > 1e-3:
@@ -44,6 +56,11 @@ def sample(segs, t):
             s = 0.5 - 0.5 * math.cos(math.pi * t / T); return q0 + (q1 - q0) * s, False
         t -= T
     return (segs[-1][1].copy() if segs else None), True
+
+
+def describe(segs):
+    return ("already at home (no motion)" if not segs else "near home: straight in" if len(segs) == 1
+            else "open sideways/up, shape, bring in")
 
 
 def total_time(segs):

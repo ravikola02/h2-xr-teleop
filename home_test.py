@@ -47,6 +47,8 @@ else:
         def _ctrl_motor_state(self):
             with self.ctrl_lock:
                 self.q_target = self.get_current_dual_arm_q()
+                from gravity import gravity_torques
+                self.tauff_target = gravity_torques(self.q_target)
             super()._ctrl_motor_state()
 
     def make_controller():
@@ -64,6 +66,8 @@ def fade_out(ctrl):
 print(__doc__.split("Run:")[0], flush=True)
 sys.path.insert(0, os.path.expanduser("~/remote_teleop/portal"))
 import home_pose
+import arm_check
+from gravity import gravity_torques
 if not args.fake and not args.yes:
     if input("Robot in motion-control mode, arms clear, e-stop ready? type 'go' to connect: ").strip().lower() != "go":
         sys.exit("aborted, nothing sent.")
@@ -74,32 +78,35 @@ segs = home_pose.plan(q0, speed); T = home_pose.total_time(segs)
 dist = float(np.max(np.abs(home_pose.load()[0] - q0)))
 np.set_printoptions(precision=3, suppress=True)
 print(f"holding current pose. arm q now (L1..L7, R1..R7): {q0}", flush=True)
-print(f"largest joint offset from home: {dist:.3f} rad -> {len(segs)} segments (open sideways, shape, bring in), {T:.1f} s at peak {speed:.2f} rad/s", flush=True)
+print(f"largest joint offset from home: {dist:.3f} rad -> {len(segs)} segments ({home_pose.describe(segs)}), {T:.1f} s at peak {speed:.2f} rad/s", flush=True)
 last = q0
 try:
     if not args.fake and not args.yes and input("type 'home' to move to home pose (anything else = release without moving): ").strip().lower() != "home":
         fade_out(ctrl); sys.stdout.flush(); os._exit(0)
     t0 = time.time(); seg_seen = -1
-    while True:
+    while segs:
         t = time.time() - t0; last, done = home_pose.sample(segs, t)
         k = 0; acc = 0.0
         for i, (_, _, Ti) in enumerate(segs):
             if t < acc + Ti: k = i; break
             acc += Ti; k = i
         if k != seg_seen:
-            seg_seen = k; print(f"  segment {k + 1}/{len(segs)}: {['opening sideways', 'shaping arms (out to the side)', 'bringing arms in to home'][min(k, 2)]}", flush=True)
-        ctrl.ctrl_dual_arm(last, np.zeros(14))
+            seg_seen = k; print(f"  segment {k + 1}/{len(segs)}: {(['opening sideways', 'shaping arms (out to the side)', 'bringing arms in to home'] if len(segs) > 1 else ['straight to home'])[min(k, 2) if len(segs) > 1 else 0]}", flush=True)
+        ctrl.ctrl_dual_arm(last, gravity_torques(last))
         if done: break
         time.sleep(0.01)
     time.sleep(0.7)
     q = ctrl.get_current_dual_arm_q(); qh = home_pose.load()[0]
-    print(f"at home. tracking error max {np.max(np.abs(q - qh)):.3f} rad. arm q: {q}", flush=True)
+    if args.fake or arm_check.check_home(q, qh, "home_test", "the home test", q0):
+        print(f"at home. tracking error max {np.max(np.abs(q - qh)):.3f} rad. arm q: {q}", flush=True)
+    else:
+        print(f"NOT at home (see ERROR above). arm q: {q}", flush=True)
     if args.hold > 0 or args.fake or args.yes:
         time.sleep(args.hold)
     else:
         input("holding home pose. press Enter to release... ")
 except KeyboardInterrupt:
-    ctrl.ctrl_dual_arm(last, np.zeros(14))     # freeze where it is
+    ctrl.ctrl_dual_arm(last, gravity_torques(last))     # freeze where it is
     print("\nCtrl+C: frozen at current target.", flush=True)
 fade_out(ctrl)
 if args.fake:

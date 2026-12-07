@@ -35,9 +35,44 @@ const api = async (path, body) => {
   if (r.status === 403) { location.href = "/login"; throw new Error("login"); }
   return r.json();
 };
-async function act(path, body) { try { const r = await api(path, body ?? {}); msg = r.msg || r.status || ""; } catch (e) { msg = "error: " + e.message; } poll(); }
+async function act(path, body) {
+  try { const r = await api(path, body ?? {}); msg = r.msg || r.status || "";
+        if (r.ok === false || r.status === "error") localErr("Refused: " + path.replace("/api/", ""), r.msg || r.status || "no message"); }
+  catch (e) { msg = "error: " + e.message; localErr("Request failed: " + path.replace("/api/", ""), e.message); }
+  poll();
+}
+// ---- error pop-up (server errors from status.errors + local request errors), drawn over the panel
+let localErrors = [];
+function localErr(title, detail) { localErrors.push({ id: "L" + Date.now(), title, detail, time: new Date().toLocaleTimeString(), source: "headset" }); panelVisible = true; draw(); }
+function currentErrors() { return [...((S && S.errors) || []), ...localErrors]; }
+async function ackErr(all) {
+  const e = currentErrors()[0]; if (!e) return;
+  if (all) { localErrors = []; await api("/api/errors/ack", { all: true }).catch(() => {}); if (S) S.errors = []; }
+  else if (String(e.id).startsWith("L")) localErrors = localErrors.filter(x => x.id !== e.id);
+  else { await api("/api/errors/ack", { id: e.id }).catch(() => {}); if (S && S.errors) S.errors = S.errors.filter(x => x.id !== e.id); }
+  draw();
+}
+function wrapLines(text, maxW, size) {
+  g.font = `500 ${size}px -apple-system, Segoe UI, Roboto, sans-serif`; const out = [];
+  for (const para of String(text).split("\n")) {
+    let line = "";
+    for (const w of para.split(" ")) { const t = line ? line + " " + w : w; if (g.measureText(t).width > maxW && line) { out.push(line); line = w; } else line = t; }
+    out.push(line);
+  }
+  return out;
+}
+function drawError(e, n) {
+  rr(20, 20, W - 40, H - 40, 30, "#1d1213", "#e5534b");
+  txt("⚠ " + e.title, 56, 78, 38, "#ffb3ad", "left", "700");
+  txt(`${e.time} · ${e.source}` + (n > 1 ? `  ·  ${n - 1} more` : ""), 56, 124, 24, C.soft, "left", "500");
+  const lines = wrapLines(e.detail || "(no details)", W - 120, 26).slice(0, 19);
+  lines.forEach((l, i) => txt(l, 56, 172 + i * 33, 26, C.ink, "left", "500"));
+  btn("err_ok", 56, H - 150, 360, 100, "OK", { color: C.acc, size: 36 });
+  btn("err_all", 440, H - 150, 360, 100, "Dismiss all", { size: 32 });
+}
 async function poll() {
   try { S = await api("/api/status"); } catch (e) { S = null; }
+  if (S && S.errors && S.errors.length) panelVisible = true;      // an error always shows, even with the panel hidden
   if (S && S.grippers && S.services.dex1.state === "running" && !(S.grippers.left && S.grippers.right) && !opts.eeTouched) opts.ee = "none";
   if (S && S.teleop_params && !opts.loaded) { opts.loaded = true; opts.rot = S.teleop_params.rotation !== false; }
   draw();
@@ -159,7 +194,9 @@ function draw() {
   const lv = S && S.teleop_live;
   const arms = lv && lv.arms ? ["left", "right"].map(k => `${k}: ${lv.arms[k]?.state ?? "–"}`).join("   ") : (following ? "hold GRIP to move an arm" : "");
   txt(msg.slice(0, 70), 880, 838, 22, C.soft, "left", "500"); txt(arms.slice(0, 64), 880, 872, 22, C.ink, "left", "500");
-  ptex.needsUpdate = true; view.visible = opts.view && panelVisible;
+  const errs = currentErrors();
+  if (errs.length) { buttons = []; drawError(errs[0], errs.length); }
+  ptex.needsUpdate = true; view.visible = opts.view && panelVisible && !errs.length;
 }
 function click(c) {
   const h = rayHit(c); if (!h) return;
@@ -167,6 +204,7 @@ function click(c) {
   const b = buttons.find(b => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h);
   if (!b || !b.enabled) return;
   const id = b.id;
+  if (id === "err_ok" || id === "err_all") { ackErr(id === "err_all"); return; }
   if (id === "startall") { msg = "starting services (~20 s)…"; act("/api/startall"); }
   else if (id === "launch") {
     if (Date.now() - armed.launch < 4000) { armed.launch = 0; opts.launchedRec = opts.rec; msg = "launching…";

@@ -159,6 +159,8 @@ def _write_status():
 # ------------------------------------------------------------------------------------------------ patch 1: televuer
 sys.path.insert(0, os.path.join(R, "portal"))
 import home_pose                      # shared home pose + box-safe path (open sideways/up, shape, bring in)
+import arm_check                      # exact errors -> portal pop-up (homing result, arms not following)
+from gravity import gravity_torques   # upstream's sol_tauff (rnea on H2.urdf) for the wrapper's own arm commands
 import televuer.tv_wrapper as tvw
 _orig_transform = tvw.transform_IPunitree_Brobot_world_arm_to_head_then_waist
 _capture = []
@@ -378,8 +380,8 @@ _HOME = {"active": False, "segs": None, "t0": 0.0, "T": 0.0}
 
 def home_ramp_start(q_now):
     segs = home_pose.plan(np.asarray(q_now, dtype=float), PARAMS["home_speed"])
-    _HOME.update(active=True, segs=segs, t0=time.time(), T=home_pose.total_time(segs))
-    print(f"[teleop_delta] right B -> arms to home ({_HOME['T']:.1f} s: open sideways/up, shape, bring in), tracking paused", flush=True)
+    _HOME.update(active=True, segs=segs, t0=time.time(), T=home_pose.total_time(segs), q0=np.asarray(q_now, dtype=float).copy())
+    print(f"[teleop_delta] right B -> arms to home ({_HOME['T']:.1f} s: {home_pose.describe(segs)}), tracking paused", flush=True)
 
 
 def make_solve(orig):
@@ -395,8 +397,11 @@ def make_solve(orig):
             if s_ >= 1.0 and (current_q is None or np.max(np.abs(np.asarray(current_q) - home_pose.load()[0])) < 0.08 or time.time() - _HOME["t0"] > _HOME["T"] + 2.0):
                 _HOME["active"] = False
                 for arm in ARMS.values(): arm.reset()          # next call anchors at the (now home) measured pose
-                print("[teleop_delta] home reached -> tracking resumed (hold GRIP to move an arm)", flush=True)
-            return qh, np.zeros_like(qh)
+                if current_q is not None and not arm_check.check_home(current_q, home_pose.load()[0], "teleop", "right B (home)", _HOME.get("q0"), background=True):
+                    print("[teleop_delta] home NOT reached (see the error); tracking resumes from where the arms are", flush=True)
+                else:
+                    print("[teleop_delta] home reached -> tracking resumed (hold GRIP to move an arm)", flush=True)
+            return qh, pin_gravity(self, qh)               # gravity feed-forward, exactly like upstream's sol_tauff
         if PARAMS.poll():                                   # scale/mode changed: re-anchor at the current smoothed target
             for arm in ARMS.values(): arm.W0 = None; arm.prev_raw = None; arm.jumps = 0
             _frame["yaw0"] = None
@@ -464,6 +469,16 @@ def make_solve(orig):
 def arm_target(arm): return arm.filt.copy()
 
 
+def pin_gravity(ik, q):
+    """Upstream H2_ArmIK's own torque: pin.rnea(reduced model, q, v=0, a=0) (falls back to gravity.py)."""
+    try:
+        import pinocchio as pin
+        z = np.zeros(ik.reduced_robot.model.nv)
+        return pin.rnea(ik.reduced_robot.model, ik.reduced_robot.data, np.asarray(q, dtype=float), z, z)
+    except Exception:
+        return gravity_torques(q)
+
+
 for _name in dir(rik):
     _cls = getattr(rik, _name)
     if isinstance(_cls, type) and _name.endswith("_ArmIK") and hasattr(_cls, "solve_ik"):
@@ -480,6 +495,7 @@ def _patch_controller(cls, arm_index_enum, weight_joint):
     def _ctrl_motor_state(self):
         with self.ctrl_lock:                       # hold CURRENT pose instead of upstream's jump to zeros
             self.q_target = self.get_current_dual_arm_q()
+            self.tauff_target = gravity_torques(self.q_target)   # with gravity feed-forward, like every teleop command
         self._last_cmd = None
         orig_ctrl(self)
 
@@ -490,6 +506,9 @@ def _patch_controller(cls, arm_index_enum, weight_joint):
         delta = np.asarray(target_q) - base
         scale = np.max(np.abs(delta)) / (lim * self.control_dt) if np.any(delta) else 0.0
         self._last_cmd = np.clip(base + delta / max(scale, 1.0), cur - 0.3, cur + 0.3)   # never lead measured q by > 0.3 rad
+        if getattr(self, "_wd", None) is None:
+            self._wd = arm_check.FollowWatchdog("teleop")
+        self._wd.update(self._last_cmd, cur)
         return self._last_cmd
 
     def ctrl_dual_arm_go_home(self):
@@ -499,16 +518,17 @@ def _patch_controller(cls, arm_index_enum, weight_joint):
         while segs:
             q, done = home_pose.sample(segs, time.time() - t0)
             with self.ctrl_lock:
-                self.q_target = q; self.tauff_target = np.zeros_like(q)
+                self.q_target = q; self.tauff_target = gravity_torques(q)
             if done: break
             time.sleep(0.01)
         t1 = time.time()
         while time.time() - t1 < 3.0 and np.max(np.abs(self.get_current_dual_arm_q() - qh)) > 0.08:
             time.sleep(0.05)
+        arm_check.check_home(self.get_current_dual_arm_q(), qh, "teleop", "STOP (homing before exit)", q0)
         if self.motion_mode and weight_joint is not None:
             for w in np.linspace(1, 0, num=101):
                 self.msg.motor_cmd[weight_joint].q = float(w); time.sleep(0.02)
-        print("[teleop_delta] home reached, control released.", flush=True)
+        print("[teleop_delta] homing finished, control released.", flush=True)
 
     cls._ctrl_motor_state = _ctrl_motor_state
     cls.clip_arm_q_target = clip_arm_q_target
@@ -613,11 +633,11 @@ def _home_then_start(g, start=True):
         print("[teleop_delta] home & start: arm controller not ready", flush=True); return
     _CMD["busy"] = "homing"
     q0 = ac.get_current_dual_arm_q(); segs = home_pose.plan(q0, PARAMS["home_speed"]); qh = home_pose.load()[0]; t0 = time.time()
-    print(f"[teleop_delta] homing: open sideways/up, shape, bring in ({home_pose.total_time(segs):.1f} s)", flush=True)
+    print(f"[teleop_delta] homing: {home_pose.describe(segs)} ({home_pose.total_time(segs):.1f} s)", flush=True)
     while not g.get("STOP") and segs:
         q, done = home_pose.sample(segs, time.time() - t0)
         with ac.ctrl_lock:
-            ac.q_target = q; ac.tauff_target = np.zeros_like(q)
+            ac.q_target = q; ac.tauff_target = gravity_torques(q)
         if done: break
         time.sleep(0.01)
     t1 = time.time()
@@ -625,6 +645,10 @@ def _home_then_start(g, start=True):
         time.sleep(0.05)
     for arm in ARMS.values(): arm.reset()        # first IK call anchors at the (now home) measured pose
     _CMD["busy"] = None
+    if not g.get("STOP") and not arm_check.check_home(ac.get_current_dual_arm_q(), qh, "teleop",
+                                                      "Home & Start" if start else "right B (home)", q0):
+        print("[teleop_delta] home NOT reached -> tracking NOT started (see the error)", flush=True)
+        return
     if start and not g.get("STOP"):
         g["START"] = True
         print("[teleop_delta] home reached -> tracking started (hold GRIP to move an arm)", flush=True)

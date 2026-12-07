@@ -16,3 +16,5 @@ lerobot/
 portal/static/three.module.min.js
 __pycache__/
 *.pyc
+inference/logs/
+__pycache__/
