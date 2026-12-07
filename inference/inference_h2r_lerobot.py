@@ -125,13 +125,20 @@ def parse_args(argv=None):
                         "kitting_h2_30's robot yaw sits on the +-pi Euler seam and the model predicts spurious jumps there")
     g.add_argument("--fix-wrist-rotation", action="store_true",
                    help="hold the observed hand orientation for the whole chunk; positions still follow the policy")
-    g.add_argument("--close-horizon", type=int, default=6,
+    g.add_argument("--open-horizon", type=int, default=6,
+                   help="while HOLDING, execute a gripper OPEN only if predicted within this many steps; further ahead "
+                        "the gripper stays closed, the arm runs up to that step and the policy is asked again (0 = off)")
+    g.add_argument("--close-horizon", type=int, default=10,
                    help="execute a gripper CLOSE only if the policy predicts it within this many steps of the chunk; "
                         "a close predicted further ahead is not executed: the arm runs up to that step with the gripper "
                         "open and the policy is asked again (0 = off)")
     g.add_argument("--empty-grip-q", type=float, default=1.0,
                    help="measured Dex1 q below this while 'closed' = closed on nothing (on the part it reads ~3.4): "
                         "reopen and report open so the policy retries (0 = off)")
+    g.add_argument("--depth-offset-cm", type=float, default=0.0,
+                   help="translate the observation frame along the optical DEPTH axis (z): state z += offset before the "
+                        "policy, action z -= offset before IK (both arms). 2026-12-07 runs grasped at ~42.0 cm depth vs "
+                        "37.5 cm in kitting_h2_30 -> -4.5 brings the robot into the trained range")
     g.add_argument("--ik-max-pos-err", type=float, default=0.03, help="m; a waypoint IK worse than this pauses the run")
     g.add_argument("--ik-max-rot-err", type=float, default=0.35, help="rad")
     g.add_argument("--max-image-age", type=float, default=1.0, help="s; older camera content pauses the run")
@@ -365,6 +372,7 @@ def _run(args, keys, robot, policy, contract, ik, rec, moving, replay, stats):
                                  "hz": round(args.frequency), "ema": alpha, "speed": args.speed})
     q_f = q_cmd.copy()                                        # EMA state of the commanded joints
     execute = moving and not args.hold_only                   # chunks are really sent to the arms
+    dz = args.depth_offset_cm / 100.0                         # --depth-offset-cm (optical z, m)
 
     while True:
         if args.max_queries and stats["queries"] >= args.max_queries:
@@ -419,9 +427,14 @@ def _run(args, keys, robot, policy, contract, ik, rec, moving, replay, stats):
             grip_bin.reset(1.0); g_left = 1.0
             status(force=True, empty_grasps=stats["empty_grasps"])
         state = contract.state14(body, g_left, 1.0)
+        if dz:
+            state[2] += dz; state[8] += dz                     # into the policy's (trained) depth range
         wire = {c: prepare_image(imgs[c], c, args.wire) for c in ("head", "wrist_left", "wrist_right")}
         t_q = robot.now()
         acts = policy.get_action(state, wire, args.task)
+        if dz:
+            acts = acts.copy(); acts[:, 2] -= dz; acts[:, 8] -= dz      # back to the robot's real frame
+            state = state.copy(); state[2] -= dz; state[8] -= dz       # guards / logs below use the real frame
         stats["queries"] += 1
         n = len(acts) if args.execute_steps <= 0 else min(args.execute_steps, len(acts))
         if args.close_horizon > 0 and g_left == 1.0:
@@ -433,6 +446,15 @@ def _run(args, keys, robot, policy, contract, ik, rec, moving, replay, stats):
                     "with the gripper open, then the policy is asked again")
                 acts = acts.copy(); acts[:, 12] = 1.0
                 n = kc
+        if args.open_horizon > 0 and g_left == 0.0:
+            opening = np.nonzero(acts[:n, 12] > 0.5)[0]
+            if len(opening) and opening[0] > args.open_horizon:
+                ko = int(opening[0])
+                stats["open_deferred"] = stats.get("open_deferred", 0) + 1
+                log(f"[GRIP] release predicted at step {ko} (> {args.open_horizon}) while holding: not executed; arm runs "
+                    f"{ko} steps with the gripper closed, then the policy is asked again")
+                acts = acts.copy(); acts[:, 12] = 0.0
+                n = ko
         if args.fix_wrist_rotation:
             acts = acts.copy(); acts[:, 3:6] = state[3:6]; acts[:, 9:12] = state[9:12]
         elif args.max_rot_step_deg > 0:
@@ -576,7 +598,7 @@ def _check_gripper_sense(policy_path: str):
 
 def _summary(stats, replay):
     s = f"[SUMMARY] {stats['queries']} queries, {stats['clamps']} speed clamps, {stats.get('ik_rejected', 0)} chunks rejected by IK, {stats.get('rot_cuts', 0)} cut by the rotation guard"
-    s += f", {stats.get('close_deferred', 0)} early closes deferred, {stats.get('empty_grasps', 0)} empty grasps reopened"
+    s += f", {stats.get('close_deferred', 0)} early closes deferred, {stats.get('open_deferred', 0)} early releases deferred, {stats.get('empty_grasps', 0)} empty grasps reopened"
     if stats["ik_pos_mm"]:
         s += f", IK worst {max(stats['ik_pos_mm']):.1f} mm"
     if replay and stats["ade_cm"]:

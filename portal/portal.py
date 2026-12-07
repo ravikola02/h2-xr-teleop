@@ -723,7 +723,13 @@ def inference_cmdline(o):
     steps = int(o.get("execute_steps", 0))
     if not 0 <= steps <= 40:
         raise ValueError("chunk size must be 1-40 steps")
-    close_h = int(o.get("close_horizon", 6))
+    dzo = float(o.get("depth_offset_cm", -4.5))
+    if not -15.0 <= dzo <= 15.0:
+        raise ValueError("depth offset must be -15 to 15 cm")
+    open_h = int(o.get("open_horizon", 6))
+    if not 0 <= open_h <= 40:
+        raise ValueError("open horizon must be 0-40 steps")
+    close_h = int(o.get("close_horizon", 10))
     if not 0 <= close_h <= 40:
         raise ValueError("close horizon must be 0-40 steps")
     interp = int(o.get("interp_steps", 8))
@@ -735,7 +741,7 @@ def inference_cmdline(o):
     c = [str(R / "env/bin/python"), "-u", str(R / "inference" / "inference_h2r_lerobot.py"),
          "--server-host", INF_SERVER["host"], "--server-port", str(INF_SERVER["port"]),
          "--policy-path", pol, "--policy-type", ptype, "--speed", f"{speed:.2f}", "--execute-steps", str(max(0, steps)),
-         "--interp-steps", str(interp), "--ema-alpha", f"{ema:.2f}", "--close-horizon", str(close_h),
+         "--interp-steps", str(interp), "--ema-alpha", f"{ema:.2f}", "--close-horizon", str(close_h), "--open-horizon", str(open_h), "--depth-offset-cm", f"{dzo:.1f}",
          "--empty-grip-q", "1.0" if o.get("reopen_empty", True) else "0",
          "--freeze-left", "1" if o.get("freeze_left") else "0", "--freeze-right", "0" if o.get("freeze_right") is False else "1",
          "--control-file", str(INF_CTL), "--status-file", str(INF_STATUS), "--img-server-ip", PC2_ROBOT_IP]

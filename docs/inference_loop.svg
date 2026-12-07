@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" font-family="Helvetica, Arial, sans-serif">
+  <rect width="1200" height="380" fill="#ffffff"/>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2456c8"/></marker></defs>
+  <text x="40" y="44" font-size="26" font-weight="700" fill="#111">H2R policy inference loop</text>
+  <text x="40" y="72" font-size="15" fill="#555">The client on the robot speaks the training data's contract; the GPU server only runs the model.</text>
+  <g font-size="13.5">
+    <rect x="40" y="110" width="200" height="120" rx="12" fill="#eef7f1" stroke="#7cbf97"/>
+    <text x="140" y="140" text-anchor="middle" font-weight="700">Observe</text>
+    <text x="140" y="163" text-anchor="middle" fill="#444">joints + head pose</text><text x="140" y="182" text-anchor="middle" fill="#444">gripper position</text><text x="140" y="201" text-anchor="middle" fill="#444">3 camera crops</text>
+    <rect x="280" y="110" width="200" height="120" rx="12" fill="#fff" stroke="#5b7fd6"/>
+    <text x="380" y="140" text-anchor="middle" font-weight="700">14-D state</text>
+    <text x="380" y="163" text-anchor="middle" fill="#444">grasp point in head</text><text x="380" y="182" text-anchor="middle" fill="#444">optical frame (URDF FK)</text><text x="380" y="201" text-anchor="middle" fill="#444">+ gripper open/closed</text>
+    <rect x="520" y="110" width="200" height="120" rx="12" fill="#e8efff" stroke="#5b7fd6"/>
+    <text x="620" y="140" text-anchor="middle" font-weight="700">Policy server</text>
+    <text x="620" y="163" text-anchor="middle" fill="#444">GR00T / pi0.5</text><text x="620" y="182" text-anchor="middle" fill="#444">returns an action chunk</text><text x="620" y="201" text-anchor="middle" fill="#444">(relative → absolute)</text>
+    <rect x="760" y="110" width="200" height="120" rx="12" fill="#fff" stroke="#5b7fd6"/>
+    <text x="860" y="140" text-anchor="middle" font-weight="700">Guards</text>
+    <text x="860" y="163" text-anchor="middle" fill="#444">orientation jumps · IK error</text><text x="860" y="182" text-anchor="middle" fill="#444">gripper close/release gating</text><text x="860" y="201" text-anchor="middle" fill="#444">empty-grasp retry · freeze</text>
+    <rect x="1000" y="110" width="160" height="120" rx="12" fill="#fde8e6" stroke="#e6a19c"/>
+    <text x="1080" y="140" text-anchor="middle" font-weight="700">Execute</text>
+    <text x="1080" y="163" text-anchor="middle" fill="#444">IK per waypoint</text><text x="1080" y="182" text-anchor="middle" fill="#444">gravity feed-forward</text><text x="1080" y="201" text-anchor="middle" fill="#444">rt/arm_sdk + Dex1</text>
+  </g>
+  <g stroke="#2456c8" stroke-width="3" fill="none">
+    <path d="M240,170 L278,170" marker-end="url(#a)"/><path d="M480,170 L518,170" marker-end="url(#a)"/>
+    <path d="M720,170 L758,170" marker-end="url(#a)"/><path d="M960,170 L998,170" marker-end="url(#a)"/>
+    <path d="M1080,230 C1080,320 140,320 140,232" marker-end="url(#a)" stroke-dasharray="8 6"/>
+  </g>
+  <text x="610" y="345" text-anchor="middle" font-size="14" fill="#2456c8">repeat every chunk · Start homes the arms first · any failure → home and hold until Stop</text>
+</svg>

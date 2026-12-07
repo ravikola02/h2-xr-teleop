@@ -5,7 +5,15 @@ development PC (PC2) — no external workstation. Built on top of the unmodified
 [`unitreerobotics/xr_teleoperate`](https://github.com/unitreerobotics/xr_teleoperate) (tested at `7e5026e`, Nov 2026),
 which is patched **in memory** by a wrapper; upstream files are never edited.
 
+![Where everything runs](docs/architecture.svg)
+
+It also ships an **H2R policy-inference client** ([`inference/`](inference/README.md)) that drives the same robot from a
+GR00T / pi0.5 policy served on a GPU workstation, controlled from the same portal in any browser.
+
 ## What it adds
+
+![Delta teleop with a grip clutch](docs/delta_control.svg)
+
 | | |
 |---|---|
 | **Delta control** | the robot hand moves by the controller's change since you grab (position + twist), gravity-aligned, heading taken at the grab, pelvis tilt compensated from the IMU; live-tunable scale and EMA smoothing |
@@ -18,6 +26,20 @@ which is patched **in memory** by a wrapper; upstream files are never edited.
 | **Data monitor** | separate read-only viewer on its own port: episodes, all 4 cameras, playback, per-frame joint data |
 | **Cameras** | binocular head camera (left 5004 \| right 5006, side by side via GStreamer compositor) + two wrist cameras pinned by USB serial |
 | **Boot** | systemd units: portal + monitor at boot, head-camera stream + cameras + grippers started automatically (the teleop itself is never auto-launched) |
+| **Gravity feed-forward** | every arm command (teleop homing, home test, inference) carries `rnea(q, 0, 0)` gravity torques, exactly like upstream's IK output; without them the arms sag 0.04-0.06 rad |
+| **Error pop-ups** | exact errors (arms did not reach home, arms not following, service crash with log tail, refused actions) shown as a pop-up on the 2D page and in the headset |
+
+
+## Policy inference
+
+![H2R policy inference loop](docs/inference_loop.svg)
+
+The client (`inference/inference_h2r_lerobot.py`) runs on PC2 and talks to the `h2r_il` / LeRobot async policy server over
+gRPC (no lerobot install needed on the robot). It rebuilds the training data's exact observation (grasp point in the head
+left-eye optical frame, measured gripper, cropped RGB images), executes chunks at the recorded robot speed, and adds
+the guards a real robot needs: orientation-jump cut, IK error limit, close/release gating, empty-grasp retry, per-arm
+freeze, an optional depth-axis frame offset, and "home and hold" on any failure. Dry run, dry run at home and real runs
+are started from the portal's **Policy inference** card. Details and tests: [`inference/README.md`](inference/README.md).
 
 ## Layout
 ```
@@ -34,6 +56,9 @@ home_test.py                  no-VR arm homing test;  tools/gripper_test.py  Dex
 install.sh                    self-contained env install (CPU torch, conda pinocchio, params-proto<3)
 tests/                        offline tests (control law, clutch, hold, twist, controller, buttons, grippers, end-to-end bridge)
 tools/convert_h2_to_lerobot.py   recordings -> LeRobot v3 dataset (per-camera image sizes)
+portal/gravity.py, arm_check.py   gravity torques (same model as upstream IK) · home check, follow watchdog, error reporting
+inference/                    H2R policy client (contract, FK/IK on the dataset URDF, gRPC client, robot backends, tests)
+docs/                         diagrams used in this README
 bash_aliases                  h2headcam, h2cam, h2dex, h2grip, h2home, h2teleop, h2params, h2portal ...
 ```
 
@@ -60,4 +85,6 @@ view them at `http://<robot-wifi-ip>:8090`.
 * H2 PC1 is not accessible; the head-camera service `stereo_patch_pc1` must be enabled after every boot (done by the boot unit).
 * The left-eye stream drops ~1.1 s every ~4.5 s; the compositor repeats the last left frame (no stalls, but repeated left frames in data).
 * Motion mode only by default (balance controller stays on); debug mode needs an explicit "robot is hung" confirmation.
+* Arm commands are only accepted in locomotion state **703 PhaseWalk** (with the arm SDK switch on); e.g. 601 HybridWalk
+  silently ignores `rt/arm_sdk`. The home check reports the state if the arms do not move.
 * Hand tracking still uses upstream's vuer page (port 8012); the pass-through app is for controllers.
