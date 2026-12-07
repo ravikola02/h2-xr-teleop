@@ -125,6 +125,13 @@ def parse_args(argv=None):
                         "kitting_h2_30's robot yaw sits on the +-pi Euler seam and the model predicts spurious jumps there")
     g.add_argument("--fix-wrist-rotation", action="store_true",
                    help="hold the observed hand orientation for the whole chunk; positions still follow the policy")
+    g.add_argument("--close-horizon", type=int, default=6,
+                   help="execute a gripper CLOSE only if the policy predicts it within this many steps of the chunk; "
+                        "a close predicted further ahead is not executed: the arm runs up to that step with the gripper "
+                        "open and the policy is asked again (0 = off)")
+    g.add_argument("--empty-grip-q", type=float, default=1.0,
+                   help="measured Dex1 q below this while 'closed' = closed on nothing (on the part it reads ~3.4): "
+                        "reopen and report open so the policy retries (0 = off)")
     g.add_argument("--ik-max-pos-err", type=float, default=0.03, help="m; a waypoint IK worse than this pauses the run")
     g.add_argument("--ik-max-rot-err", type=float, default=0.35, help="rad")
     g.add_argument("--max-image-age", type=float, default=1.0, help="s; older camera content pauses the run")
@@ -357,6 +364,7 @@ def _run(args, keys, robot, policy, contract, ik, rec, moving, replay, stats):
     status(force=True, settings={"chunk": args.execute_steps or args.actions_per_chunk, "interp": round(args.frequency / wp_rate, 1),
                                  "hz": round(args.frequency), "ema": alpha, "speed": args.speed})
     q_f = q_cmd.copy()                                        # EMA state of the commanded joints
+    execute = moving and not args.hold_only                   # chunks are really sent to the arms
 
     while True:
         if args.max_queries and stats["queries"] >= args.max_queries:
@@ -399,12 +407,32 @@ def _run(args, keys, robot, policy, contract, ik, rec, moving, replay, stats):
             paused = True; robot.hold(); status(force=True, paused=True, pause_reason="stale camera", stage="paused"); continue
         gq = robot.gripper_q()
         g_left = grip_bin(gq[0])
+        if args.empty_grip_q > 0 and g_left == 0.0 and np.isfinite(gq[0]) and gq[0] < args.empty_grip_q:
+            stats["empty_grasps"] = stats.get("empty_grasps", 0) + 1
+            log(f"[GRIP] empty grasp (left q {gq[0]:.2f} < {args.empty_grip_q}): reopening, policy told 'open'")
+            report("Empty grasp: gripper reopened",
+                   f"The left gripper closed on nothing (q {gq[0]:.2f}; on the part it reads ~3.4). It was reopened and "
+                   "the policy is told the gripper is open, so it can try the grasp again.")
+            if execute:
+                robot.command(q_cmd, np.array([gripper_to_dex1_input(1.0), gripper_to_dex1_input(1.0)]))
+                robot.sleep(1.2)                             # let the jaws open before the next observation
+            grip_bin.reset(1.0); g_left = 1.0
+            status(force=True, empty_grasps=stats["empty_grasps"])
         state = contract.state14(body, g_left, 1.0)
         wire = {c: prepare_image(imgs[c], c, args.wire) for c in ("head", "wrist_left", "wrist_right")}
         t_q = robot.now()
         acts = policy.get_action(state, wire, args.task)
         stats["queries"] += 1
         n = len(acts) if args.execute_steps <= 0 else min(args.execute_steps, len(acts))
+        if args.close_horizon > 0 and g_left == 1.0:
+            closing = np.nonzero(acts[:n, 12] < 0.5)[0]
+            if len(closing) and closing[0] > args.close_horizon:
+                kc = int(closing[0])
+                stats["close_deferred"] = stats.get("close_deferred", 0) + 1
+                log(f"[GRIP] close predicted at step {kc} (> {args.close_horizon}): not executed; arm runs {kc} steps "
+                    "with the gripper open, then the policy is asked again")
+                acts = acts.copy(); acts[:, 12] = 1.0
+                n = kc
         if args.fix_wrist_rotation:
             acts = acts.copy(); acts[:, 3:6] = state[3:6]; acts[:, 9:12] = state[9:12]
         elif args.max_rot_step_deg > 0:
@@ -457,7 +485,6 @@ def _run(args, keys, robot, policy, contract, ik, rec, moving, replay, stats):
                    f"{np.degrees(worst_r):.0f} deg (limits {args.ik_max_pos_err * 1000:.0f} mm / {np.degrees(args.ik_max_rot_err):.0f} deg). "
                    "Nothing was sent. Press Resume to query again, or Home.")
             paused = True; robot.hold(); status(force=True, paused=True, pause_reason="IK", stage="paused"); continue
-        execute = moving and not args.hold_only
         if not execute:
             q_cmd = q_now.copy()       # dry runs / replay: the arm is wherever the sensors say, not where we "sent" it
             q_f = q_now.copy()
@@ -549,6 +576,7 @@ def _check_gripper_sense(policy_path: str):
 
 def _summary(stats, replay):
     s = f"[SUMMARY] {stats['queries']} queries, {stats['clamps']} speed clamps, {stats.get('ik_rejected', 0)} chunks rejected by IK, {stats.get('rot_cuts', 0)} cut by the rotation guard"
+    s += f", {stats.get('close_deferred', 0)} early closes deferred, {stats.get('empty_grasps', 0)} empty grasps reopened"
     if stats["ik_pos_mm"]:
         s += f", IK worst {max(stats['ik_pos_mm']):.1f} mm"
     if replay and stats["ade_cm"]:

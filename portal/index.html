@@ -128,6 +128,7 @@
     <div class="row" style="gap:20px;margin-bottom:14px">
       <div class="field"><span>Chunk size (steps run per query, of 40)</span><div class="istepper stepper" id="infchunk" data-step="1" data-min="1" data-max="40" data-dec="0"><button>−</button><b>40</b><button>+</button></div></div>
       <div class="field"><span>Interp steps (per policy step)</span><div class="istepper stepper" id="infinterp" data-step="1" data-min="1" data-max="20" data-dec="0"><button>−</button><b>8</b><button>+</button></div></div>
+      <div class="field"><span>Close only if within (steps, 0 = off)</span><div class="istepper stepper" id="infclose" data-step="1" data-min="0" data-max="40" data-dec="0"><button>−</button><b>6</b><button>+</button></div></div>
       <div class="field"><span>EMA α (1 = no smoothing)</span><div class="istepper stepper" id="infema" data-step="0.05" data-min="0.05" data-max="1" data-dec="2"><button>−</button><b>1.00</b><button>+</button></div></div>
     </div>
     <div class="row" style="margin-bottom:14px">
@@ -141,6 +142,7 @@
     <div class="row" style="margin-bottom:16px">
       <label class="toggle"><input type="checkbox" id="inffix"> Hold hand orientation (ignore predicted twist)</label>
       <label class="toggle"><input type="checkbox" id="infrec"> Save the run</label>
+      <label class="toggle"><input type="checkbox" id="infempty" checked> Reopen on empty grasp</label>
     </div>
     <div class="row">
       <button class="big primary" id="inflaunch">Launch</button>
@@ -347,7 +349,7 @@ $("inflaunch").onclick = async () => {
   if (mode === "dry_home" && !(await ask("Dry run at home: Start moves the arms to home and holds them there (the policy itself moves nothing). Robot in PhaseWalk (703), area around the arms clear?"))) return;
   act("/api/inference/launch", {mode, policy: $("infpol").value, speed: parseFloat($("infspeed").querySelector("b").textContent),
       execute_steps: parseInt($("infchunk").querySelector("b").textContent), interp_steps: parseInt($("infinterp").querySelector("b").textContent),
-      ema_alpha: parseFloat($("infema").querySelector("b").textContent), freeze_left: infFreeze.left, freeze_right: infFreeze.right, fix_wrist_rotation: $("inffix").checked, record: $("infrec").checked, confirm_clear: real}, "m3");
+      ema_alpha: parseFloat($("infema").querySelector("b").textContent), close_horizon: parseInt($("infclose").querySelector("b").textContent), reopen_empty: $("infempty").checked, freeze_left: infFreeze.left, freeze_right: infFreeze.right, fix_wrist_rotation: $("inffix").checked, record: $("infrec").checked, confirm_clear: real}, "m3");
 };
 $("infsave").onclick = () => act("/api/inference/server", {host: $("infhost").value.trim(), port: parseInt($("infport").value || "8080")}, "m3");
 $("infstart").onclick = () => act("/api/inference/start", {}, "m3");
